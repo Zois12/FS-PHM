@@ -87,6 +87,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--prepare-only", action="store_true", help="Write index/sampling/step summaries without loading a model or training")
     parser.add_argument("--resume")
     parser.add_argument("--epochs", type=int, default=50)
+    parser.add_argument("--stop-after-epoch", type=int,
+                        help="Stop at this epoch while keeping --epochs as the scheduler horizon")
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--grad-accumulation", type=int, default=1)
@@ -120,10 +122,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
-    args = build_parser().parse_args()
+def train(args: argparse.Namespace, *, weights_output: Path | None = None) -> None:
     if min(args.epochs, args.batch_size, args.grad_accumulation) < 1 or args.samples_per_epoch < 0:
         raise ValueError("Epochs, batch size and accumulation must be positive; sample budget must be nonnegative")
+    end_epoch = args.epochs if args.stop_after_epoch is None else args.stop_after_epoch
+    if not 1 <= end_epoch <= args.epochs:
+        raise ValueError("--stop-after-epoch must be between 1 and --epochs")
     context = setup_distributed(args.device)
     seed_everything(args.seed, context.rank)
     if hasattr(torch, "set_float32_matmul_precision"):
@@ -248,25 +252,25 @@ def main() -> None:
 
     progress = (
         tqdm(
-            total=(args.epochs - start_epoch) * len(loader),
+            total=(end_epoch - start_epoch) * len(loader),
             desc="Pretrain",
             unit="batch",
             dynamic_ncols=True,
             mininterval=1.0,
         )
-        if args.progress and context.is_main and start_epoch < args.epochs else None
+        if args.progress and context.is_main and start_epoch < end_epoch else None
     )
     try:
-        for epoch in range(start_epoch, args.epochs):
+        for epoch in range(start_epoch, end_epoch):
             epoch_started = time.monotonic()
             if sampler is not None:
                 sampler.set_epoch(epoch)
             if progress is not None:
-                progress.set_postfix(epoch=f"{epoch + 1}/{args.epochs}", phase="train")
+                progress.set_postfix(epoch=f"{epoch + 1}/{end_epoch}", phase="train")
 
                 def on_batch(loss: float) -> None:
                     progress.set_postfix(
-                        epoch=f"{epoch + 1}/{args.epochs}", phase="train",
+                        epoch=f"{epoch + 1}/{end_epoch}", phase="train",
                         loss=f"{loss:.4f}", refresh=False,
                     )
                     progress.update()
@@ -291,31 +295,16 @@ def main() -> None:
             if context.is_main:
                 if progress is not None:
                     progress.set_postfix(
-                        epoch=f"{epoch + 1}/{args.epochs}", phase="save",
+                        epoch=f"{epoch + 1}/{end_epoch}", phase="save",
                         loss=f"{metrics['loss']:.4f}",
                     )
-                save_checkpoint(
-                    output_dir / "last.pt",
-                    base_model,
-                    optimizer,
-                    scheduler,
-                    scaler,
-                    epoch,
-                    global_step + steps_per_epoch,
-                    checkpoint_config,
-                    metrics,
-                )
-                save_checkpoint(
-                    output_dir / f"epoch_{epoch + 1:04d}.pt",
-                    base_model,
-                    optimizer,
-                    scheduler,
-                    scaler,
-                    epoch,
-                    global_step + steps_per_epoch,
-                    checkpoint_config,
-                    metrics,
-                )
+                if weights_output is None:
+                    for filename in ("last.pt", f"epoch_{epoch + 1:04d}.pt"):
+                        save_checkpoint(output_dir / filename, base_model, optimizer, scheduler, scaler,
+                                        epoch, global_step + steps_per_epoch, checkpoint_config, metrics)
+                elif epoch + 1 == end_epoch:
+                    save_checkpoint(weights_output, base_model, None, None, None,
+                                    epoch, global_step + steps_per_epoch, checkpoint_config, metrics)
                 append_event(metrics_path, {
                     "event": "epoch", "session_id": session_id, "epoch": epoch + 1,
                     "global_step": global_step + steps_per_epoch,
@@ -333,6 +322,10 @@ def main() -> None:
             progress.close()
         dataset.close()
     cleanup_distributed(context)
+
+
+def main() -> None:
+    train(build_parser().parse_args())
 
 
 if __name__ == "__main__":

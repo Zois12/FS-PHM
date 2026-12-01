@@ -8,7 +8,7 @@ FS-PHM 将不同采样率、多通道振动窗口转换为物理时长对齐的 
 
 ![FS-PHM 总体架构与两阶段训练](docs/assets/architecture.png)
 
-*FD 使用 LoRA 和宽带包络特征。RUL 冻结主干，使用 token 统计量与幅值特征训练回归头。两项任务共用经过 Source-Mean 校准的下游初始化权重。*
+*FD 使用 LoRA 和宽带包络特征。RUL 冻结主干，使用 token 统计量与幅值特征训练回归头。两项任务共用合并后的主干，并沿用原始学习式路由。*
 
 ## 功能
 
@@ -29,6 +29,7 @@ FS-PHM/
 │   ├── architecture.py             # Tokenizer、双分支主干、FD/通用 RUL 头
 │   ├── data.py                     # H5 索引、变长加载、标签隔离
 │   ├── train_pretrain.py           # 单卡 / DDP 预训练
+│   ├── pretrain_and_merge.py       # 一键训练并合并三种预训练模型
 │   ├── train_finetune.py           # FD 少样本、比例及全训练池微调
 │   ├── train_rul_frozen.py         # 推荐的冻结主干 RUL 入口
 │   ├── rul_frozen.py               # RUL 幅值处理、统计池化与融合回归头
@@ -101,25 +102,15 @@ python -m model.make_few_shot \
 
 ## 预训练
 
-论文使用单卡、batch size 512 和 20 轮余弦日程，取第 2 轮检查点继续下游实验。
+从项目根目录运行以下命令，在一张 GPU 上完成三组预训练和权重合并。
 
 ```bash
-python -m model.train_pretrain \
-  --task all --data-root splitData \
-  --root splitData/JNU_h5 --root splitData/PU_h5 \
-  --root splitData/ims_h5 --root splitData/PHM2012_h5 \
-  --exclude-dataset CWRU --exclude-dataset UO --exclude-dataset XJTU-SY \
-  --sampling task-dataset-balanced --fd-sampling-fraction 0.5 \
-  --backbone-ablation no-order --epochs 20 --batch-size 512 --workers 16 \
-  --lr 0.0003 --warmup-steps 1000 --seed 42 --device cuda:0 \
-  --output runs/fs_phm_pretrain
-
-python -m model.apply_source_mean \
-  --checkpoint runs/fs_phm_pretrain/epoch_0002.pt \
-  --output runs/fs_phm_pretrain/source_mean.pt
+python -m model.pretrain_and_merge --data-root splitData --device cuda:0 --output runs/fs_phm_pretrain
 ```
 
-第 2 轮快照沿用 20 轮学习率日程。校准命令将已经拟合的源域偏移写入新的检查点，供 FD 和 RUL 共用。详见 [Source-Mean 路由](docs/source-mean.md)。
+命令依次训练双分支、仅快分支和仅慢分支。默认使用 JNU、PU、IMS 和 PHM2012 做均衡采样，batch size 为 512，三组均按 20 轮余弦学习率日程运行到第 2 轮。请指定新的输出目录，其中会保存 `fast_only.pt`、`slow_only.pt`、`merged.pt` 和各组配置与日志。已有三个检查点时，可用 `model.merge_pretrained_branches` 直接合并。
+
+快分支和慢分支分别取自各自的单分支检查点，共享浮点参数取两份单分支权重的逐元素平均，路由器和共享非浮点状态取自双分支检查点。合并权重使用原始学习式路由，源域偏移为零。
 
 ## FD 微调
 
@@ -128,7 +119,7 @@ python -m model.train_finetune \
   --task fd --root splitData/CWRU_h5_12kdrive --datasets CWRU \
   --split-manifest runs/manifests/cwru_split.json \
   --few-shot-manifest runs/manifests/cwru_4shot.json \
-  --checkpoint runs/fs_phm_pretrain/source_mean.pt \
+  --checkpoint runs/fs_phm_pretrain/merged.pt \
   --adaptation lora --lora-rank 8 --lora-alpha 16 \
   --fd-head linear --fd-pooling mean --fd-head-dropout 0.05 \
   --fd-envelope --envelope-mode broadband --no-fd-power-spectrum \
@@ -148,7 +139,7 @@ python -m model.train_finetune \
 ```bash
 python -m model.train_rul_frozen \
   --root splitData/XJTU-SY_h5_01 \
-  --checkpoint runs/fs_phm_pretrain/source_mean.pt \
+  --checkpoint runs/fs_phm_pretrain/merged.pt \
   --split-seed 2026 --seed 2026 --sampling-seed 2026 \
   --epochs 50 --batch-size 64 --workers 8 --device cuda:0 \
   --output runs/xjtu_frozen/seed_2026
@@ -166,7 +157,7 @@ RUL 按完整轴承轨迹划分。原固定清单对应 12 个训练轴承、3 �
 # 续训时保留原训练命令的其余参数，并追加 --resume。
 python -m model.train_rul_frozen \
   --root splitData/XJTU-SY_h5_01 \
-  --checkpoint runs/fs_phm_pretrain/source_mean.pt \
+  --checkpoint runs/fs_phm_pretrain/merged.pt \
   --workers 8 --device cuda:0 --resume --output runs/xjtu_frozen/seed_2026
 
 # 本入口的 final.pt 已保存完整主干、任务头和归一化参数。
@@ -237,7 +228,7 @@ python -m model.paper_baselines.rmgpt.finetune \
 
 ## 参考结果与可视化
 
-以下为三个训练种子在固定测试集上得到的均值 ± 样本标准差。FS-PHM 使用 Source-Mean 路由。FD 指标为准确率（%）。
+以下为 Source-Mean 历史实验的结果，报告三个训练种子在固定测试集上的均值 ± 样本标准差。FD 指标为准确率（%）。
 
 | 数据集与模型 | 1-shot | 4-shot | 8-shot | 16-shot | 10% | Full |
 |---|---:|---:|---:|---:|---:|---:|
@@ -263,7 +254,8 @@ python -m model.paper_baselines.rmgpt.finetune \
 ## 验证与运行边界
 
 ```bash
-python -m model.apply_source_mean --help
+python -m model.merge_pretrained_branches --help
+python -m model.pretrain_and_merge --help
 python -m model.train_pretrain --help
 python -m model.train_finetune --help
 python -m model.train_rul_frozen --help

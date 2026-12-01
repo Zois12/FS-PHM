@@ -8,7 +8,7 @@ FS-PHM converts vibration windows with different sampling rates and channel coun
 
 ![FS-PHM architecture and training stages](docs/assets/architecture.png)
 
-*FD uses LoRA and a broadband envelope feature. RUL freezes the backbone and fits a regression head on token and amplitude statistics. The downstream checkpoint includes Source-Mean routing.*
+*FD uses LoRA and a broadband envelope feature. RUL freezes the backbone and fits a regression head on token and amplitude statistics. Both tasks start from the same merged backbone with the original learned router.*
 
 ## Features
 
@@ -27,6 +27,8 @@ FS-PHM/
 ├── requirements.txt
 ├── model/
 │   ├── architecture.py             # Tokenizer, fast/slow backbone, task wrappers
+│   ├── merge_pretrained_branches.py # Assemble the downstream foundation checkpoint
+│   ├── pretrain_and_merge.py        # Train and merge the three paper variants
 │   ├── data.py                     # H5 indexing and variable-length batches
 │   ├── train_pretrain.py           # Single-GPU / DDP pretraining
 │   ├── train_finetune.py           # FD few-shot / fractional / full-pool adaptation
@@ -101,25 +103,15 @@ All budgets must share the same split manifest. Test windows never enter support
 
 ## Pretraining
 
-The paper uses one GPU, a batch size of 512, and a 20-epoch cosine schedule. Use the checkpoint saved after epoch 2 for downstream experiments.
+From the repository root, train and merge the three pretraining variants on one GPU with:
 
 ```bash
-python -m model.train_pretrain \
-  --task all --data-root splitData \
-  --root splitData/JNU_h5 --root splitData/PU_h5 \
-  --root splitData/ims_h5 --root splitData/PHM2012_h5 \
-  --exclude-dataset CWRU --exclude-dataset UO --exclude-dataset XJTU-SY \
-  --sampling task-dataset-balanced --fd-sampling-fraction 0.5 \
-  --backbone-ablation no-order --epochs 20 --batch-size 512 --workers 16 \
-  --lr 0.0003 --warmup-steps 1000 --seed 42 --device cuda:0 \
-  --output runs/fs_phm_pretrain
-
-python -m model.apply_source_mean \
-  --checkpoint runs/fs_phm_pretrain/epoch_0002.pt \
-  --output runs/fs_phm_pretrain/source_mean.pt
+python -m model.pretrain_and_merge --data-root splitData --device cuda:0 --output runs/fs_phm_pretrain
 ```
 
-The epoch-2 checkpoint inherits the 20-epoch learning-rate schedule. The calibration command folds the fitted source offsets into a new checkpoint shared by FD and RUL. See [Source-Mean routing](docs/source-mean.md).
+The command trains the dual-branch, fast-only, and slow-only variants in sequence. Defaults select JNU, PU, IMS, and PHM2012 with balanced sampling and batch size 512. Each run stops at epoch 2 on a 20-epoch cosine schedule. Use a new output directory. It contains `fast_only.pt`, `slow_only.pt`, and `merged.pt`, plus the configuration and logs for each variant. `model.merge_pretrained_branches` also accepts three existing checkpoints.
+
+The merge takes each branch from its single-branch checkpoint, averages the shared floating-point tensors, and takes the router and shared non-floating-point state from the joint checkpoint. The resulting model uses the original learned router without a source offset.
 
 ## FD adaptation
 
@@ -128,7 +120,7 @@ python -m model.train_finetune \
   --task fd --root splitData/CWRU_h5_12kdrive --datasets CWRU \
   --split-manifest runs/manifests/cwru_split.json \
   --few-shot-manifest runs/manifests/cwru_4shot.json \
-  --checkpoint runs/fs_phm_pretrain/source_mean.pt \
+  --checkpoint runs/fs_phm_pretrain/merged.pt \
   --adaptation lora --lora-rank 8 --lora-alpha 16 \
   --fd-head linear --fd-pooling mean --fd-head-dropout 0.05 \
   --fd-envelope --envelope-mode broadband --no-fd-power-spectrum \
@@ -148,7 +140,7 @@ The fixed-split protocol trains for the requested number of epochs and then eval
 ```bash
 python -m model.train_rul_frozen \
   --root splitData/XJTU-SY_h5_01 \
-  --checkpoint runs/fs_phm_pretrain/source_mean.pt \
+  --checkpoint runs/fs_phm_pretrain/merged.pt \
   --split-seed 2026 --seed 2026 --sampling-seed 2026 \
   --epochs 50 --batch-size 64 --workers 8 --device cuda:0 \
   --output runs/xjtu_frozen/seed_2026
@@ -166,7 +158,7 @@ Resume and evaluate:
 # Retain the original training arguments when resuming.
 python -m model.train_rul_frozen \
   --root splitData/XJTU-SY_h5_01 \
-  --checkpoint runs/fs_phm_pretrain/source_mean.pt \
+  --checkpoint runs/fs_phm_pretrain/merged.pt \
   --workers 8 --device cuda:0 --resume --output runs/xjtu_frozen/seed_2026
 
 # final.pt includes the complete foundation, head and normalization buffers.
@@ -237,7 +229,7 @@ Use `--adaptation full` for full-parameter adaptation. The paper-derived RmGPT i
 
 ## Reference results
 
-Results use Source-Mean routing and report the mean ± sample standard deviation across three training runs on fixed test partitions. FD accuracy is in percent.
+These historical results use Source-Mean routing and report the mean ± sample standard deviation across three training runs on fixed test partitions. FD accuracy is in percent.
 
 | Dataset / model | 1-shot | 4-shot | 8-shot | 16-shot | 10% | Full |
 |---|---:|---:|---:|---:|---:|---:|
@@ -263,7 +255,8 @@ More tables, figures and provenance: [results](docs/results.md).
 ## Verification and execution
 
 ```bash
-python -m model.apply_source_mean --help
+python -m model.merge_pretrained_branches --help
+python -m model.pretrain_and_merge --help
 python -m model.train_pretrain --help
 python -m model.train_finetune --help
 python -m model.train_rul_frozen --help

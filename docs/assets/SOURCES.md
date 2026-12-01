@@ -2,8 +2,8 @@
 
 | File | Source |
 |---|---|
-| architecture.png | 论文_引用加入.docx, word/media/image1.png |
-| tokenizer.png | Same manuscript, image2.png |
+| architecture.png | FS-PHM manuscript V6, Fig. 2 (`word/media/image2.png`) |
+| tokenizer.png | FS-PHM manuscript V6, Fig. 1 (`word/media/image1.png`) |
 | cwru_confusion.png | Source-Mean conclusion revision, word/media/image3.png |
 | uo_confusion.png | Source-Mean conclusion revision, word/media/image4.png |
 | routing.png | FS-PHM tokenizer gate and backbone router schematic |
