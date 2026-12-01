@@ -1,33 +1,27 @@
-import argparse
 import numpy as np
 import re 
 from pathlib import Path
 from scipy.io import loadmat
 import h5py
-try:
-    from .cwru_provenance import register_acquisition
-except ImportError:
-    from cwru_provenance import register_acquisition
 
 # 数据路径 
 mapping = {
     "Normal":    ("../CWRU/Normal Baseline Data",              12000),
     "12k_drive": ("../CWRU/12k Drive End Bearing Fault Data",  12000),
-    "48k_drive": ("../CWRU/48k Drive End Bearing Fault Data",  48000),
-    "12k_fan":   ("../CWRU/12k Fan End Bearing Fault Data",    12000),
 }
 
 WINDOW_SEC = 0.2 
 STRIDE_RATIO = 0.5
 
 sets = ["Normal","12k_fan","12k_drive","48k_drive"]
-out_dir = Path("CWRU_h5")
+out_dir = Path("CWRU_h5_12kdrive_01sec")
+out_dir.mkdir(exist_ok=True)
  # 故障标签
  # 0：正常
- # 1：IR007  5:B007  9:OR007@6  13:OR007@3  17:OR007@12
- # 2：IR014  6:B014  10:OR014@6 14:OR014@3  18:OR014@12
- # 3: IR021  7:B021  11:OR021@6 15:OR021@3  19:OR021@12
- # 4: IR028  8:B028  12:OR028@6 16:OR028@3  20:OR028@12
+ # 1：IR007  5:B007  9:OR007@6  12:OR007@3  14:OR007@12
+ # 2：IR014  6:B014  10:OR014@6 
+ # 3: IR021  7:B021  11:OR021@6 13:OR021@3  15:OR021@12
+ # 4: IR028  8:B028  
 RPM_MAP      = {"0": 1797, "1": 1772, "2": 1750, "3": 1730}
 
 def group_by_device(data):
@@ -75,26 +69,40 @@ def make_windows(signal, window, stride):
     idx = starts[:, None] + np.arange(window)[None, :]
     return signal[idx]
 
-def get_label(set_name,filename):
+def get_label(set_name, filename):
     if set_name == "Normal":
         return 0
-    name = Path(filename).stem 
-    m = re.match(r'(IR|B|OR)(\d+)',name)
+
+    name = Path(filename).stem
+    m = re.match(r'(IR|B|OR)(\d+)', name)
     if not m:
         return -1
+
     fault_type = m.group(1)
-    size = int(m.group(2))
-    size_idx = {7: 0, 14: 1, 21: 2, 28: 3}[size]
+    size = int(m.group(2))   # 7, 14, 21, 28
 
     if fault_type == "IR":
-        return 1 + size_idx
-    if fault_type == "B":
-        return 5 + size_idx
+        return {7: 1, 14: 2, 21: 3, 28: 4}[size]
 
-    pos_m = re.search(r'@(\d+)', name)
-    pos = int(pos_m.group(1)) if pos_m else 6
-    base = {6: 9, 3: 13, 12: 17}[pos]
-    return base + size_idx
+    if fault_type == "B":
+        return {7: 5, 14: 6, 21: 7, 28: 8}[size]
+
+    if fault_type == "OR":
+        pos_m = re.search(r'@(\d+)', name)
+        if pos_m:
+            pos = int(pos_m.group(1))
+        else:
+            pos = 6   # 默认，但 CWRU 外圈文件通常都带 @
+
+        if size == 7:
+            return {3: 12, 6: 9, 12: 14}[pos]
+        elif size == 14:
+            return 10 if pos == 6 else -1   # 只有 @6
+        elif size == 21:
+            return {3: 13, 6: 11, 12: 15}[pos]
+        elif size == 28:
+            return -1   # 外圈 028 不存在
+    return -1
 
 def build_set(set_name,folder,sampling_rate):
     folder = Path(folder)
@@ -111,7 +119,6 @@ def build_set(set_name,folder,sampling_rate):
 
     total_files = 0
     total_windows = 0 
-    seen_acquisitions = {}
 
     for mat_path in mat_files:
         data = loadmat(mat_path)
@@ -122,7 +129,8 @@ def build_set(set_name,folder,sampling_rate):
 
         rpm = rpm_from_filename(mat_path.name)
         label = get_label(set_name, mat_path.name)
-
+        if label == -1:
+            print(f"跳过{mat_path.name}（不属于16类或数据不存在)")
         for dev_name, keys in devices.items():
             if keys["DE"] is None:
                 continue
@@ -134,12 +142,6 @@ def build_set(set_name,folder,sampling_rate):
                 de, fe = de[:n], fe[:n]
             else:
                 fe = np.zeros_like(de)
-
-            fingerprint, duplicate = register_acquisition(
-                seen_acquisitions, de, fe, label, sampling_rate, f"{mat_path.name}:{dev_name}")
-            if duplicate is not None:
-                print(f"跳过重复原始记录 {mat_path.name}:{dev_name}；已保留 {duplicate}")
-                continue
 
             de_win = make_windows(de, window, stride)
             if de_win is None:
@@ -158,9 +160,6 @@ def build_set(set_name,folder,sampling_rate):
                 f.attrs["sampling_rate"] = sampling_rate
                 f.attrs["window"]        = window 
                 f.attrs["stride"]        = stride
-                f.attrs["window_sec"]    = WINDOW_SEC
-                f.attrs["source"]        = mat_path.name
-                f.attrs["source_signal_sha256"] = fingerprint
                 f.attrs["device"]        = dev_name
                 f.attrs["num_windows"]   = de_win.shape[0]
                 f.create_dataset("DE", data=de_win,
@@ -169,7 +168,6 @@ def build_set(set_name,folder,sampling_rate):
                                  compression="gzip", compression_opts=4)
                 f.create_dataset("rpm",data=rpm_arr)
                 f.create_dataset("label",data=label_arr)
-                f.create_dataset("window_start", data=np.arange(m, dtype=np.int64) * stride)
 
             total_files += 1
             total_windows += m 
@@ -178,19 +176,7 @@ def build_set(set_name,folder,sampling_rate):
                   f"rpm={rpm} | label={label} -> {h5_path.name}")
     print(f"[{set_name}] 共 {total_files} 个 h5，{total_windows} 个窗口")
 
-def main():
-    global out_dir
-    parser = argparse.ArgumentParser(description="Export CWRU raw acquisitions once, with provenance and overlapping windows")
-    parser.add_argument("--output-root", default="CWRU_h5")
-    parser.add_argument("--sets", nargs="+", choices=tuple(mapping), default=list(mapping))
-    args = parser.parse_args()
-    out_dir = Path(args.output_root)
-    if out_dir.exists() and any(out_dir.rglob("*.h5")):
-        raise ValueError("Use a new --output-root; existing H5 files will not be overwritten or mixed with stale duplicate files")
-    for set_name in args.sets:
-        folder, sr = mapping[set_name]
-        build_set(set_name, folder, sr)
-
-
-if __name__ == "__main__":
-    main()
+for set_name, (folder, sr) in mapping.items():
+    build_set(set_name, folder, sr)
+# for set in sets:
+#     process_data(set)

@@ -229,26 +229,26 @@ Use `--adaptation full` for full-parameter adaptation. The paper-derived RmGPT i
 
 ## Reference results
 
-These historical results use Source-Mean routing and report the mean ± sample standard deviation across three training runs on fixed test partitions. FD accuracy is in percent.
+These V6 manuscript results use the merged FS-PHM checkpoint with the pretrained router in both tasks. Values are the mean ± sample standard deviation across three training runs on fixed test partitions. FD accuracy is in percent.
 
 | Dataset / model | 1-shot | 4-shot | 8-shot | 16-shot | 10% | Full |
 |---|---:|---:|---:|---:|---:|---:|
-| CWRU · FS-PHM | 86.05 ± 1.42 | 93.39 ± 0.31 | 94.97 ± 0.32 | 95.76 ± 0.37 | 97.23 ± 0.13 | 99.11 ± 0.00 |
-| UO · FS-PHM | 89.16 ± 5.65 | 95.15 ± 0.10 | 96.73 ± 0.47 | 97.78 ± 0.51 | 99.26 ± 0.06 | 99.83 ± 0.06 |
+| CWRU · FS-PHM | 89.68 ± 0.45 | 97.49 ± 0.08 | 98.11 ± 0.05 | 98.69 ± 0.00 | 98.90 ± 0.05 | 99.75 ± 0.03 |
+| UO · FS-PHM | 96.20 ± 0.32 | 99.70 ± 0.00 | 99.56 ± 0.06 | 99.76 ± 0.06 | 99.90 ± 0.00 | 100.00 ± 0.00 |
 
 | XJTU-SY full training pool | MAE ↓ | MSE ↓ | RMSE ↓ |
 |---|---:|---:|---:|
-| FS-PHM frozen fusion regressor | 0.13023 ± 0.00387 | 0.02655 ± 0.00136 | 0.16290 ± 0.00418 |
+| FS-PHM frozen fusion regressor | 0.11685 ± 0.00590 | 0.02114 ± 0.00188 | 0.14532 ± 0.00640 |
 
 Exact reproduction requires the original FD splits, support sets, data version and foundation weights.
 
 ![CWRU confusion matrix comparison](docs/assets/cwru_confusion.png)
 
-*CWRU 4-shot predictions pooled across three runs and normalized by true class. The pretrained model uses Source-Mean routing.*
+*CWRU 4-shot predictions for random and pretrained initialization, pooled across three runs and normalized by true class.*
 
 ![RUL error across lifetime stages](docs/assets/rul_lifetime_stage_error.png)
 
-*This diagnostic uses an earlier RUL model with the original router. The stages are defined by true normalized RUL.*
+*XJTU-SY test MAE by lifetime stage, defined by the ground-truth normalized RUL.*
 
 More tables, figures and provenance: [results](docs/results.md).
 
